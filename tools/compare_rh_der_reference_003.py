@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the inert Nymphea reference with an unchanged V1.2.0 solve."""
+"""Compare the inert Nymphea reference with the V1.3.0 CP-SAT solve."""
 from __future__ import annotations
 
 import argparse
@@ -49,6 +49,7 @@ def main(argv=None) -> int:
     diagnostics = json.loads((args.solver_output / "diagnostics.json").read_text(encoding="utf-8"))
     target = scenario["target"]
     metrics_cfg = scenario["metrics"]
+    feasibility = scenario["strict_continuity_feasibility"]
     metric_args = (
         requests, target["stay_id"], target["preferred_day_start"],
         int(metrics_cfg["preferred_start_tolerance_minutes"]),
@@ -59,11 +60,27 @@ def main(argv=None) -> int:
     solver = compute_acceptance_metrics(solver_rows, *metric_args)
     baseline_occupation = compute_resource_occupation(baseline_rows, resources)
     solver_occupation = compute_resource_occupation(solver_rows, resources)
+    acceptance = {
+        "positioned_care_count": solver["positioned_care_count"] == 72,
+        "manual_additions_needed": solver["manual_additions_needed"] == 0,
+        "prescription_coverage_percent": solver["prescription_coverage_percent"] == 100.0,
+        "prescription_exact_day_percent": solver["prescription_exact_day_percent"] == 100.0,
+        "days_starting_in_expected_sector": solver["days_starting_in_expected_sector"] == 18,
+        "avoidable_rh_der_rh_returns": solver["avoidable_rh_der_rh_returns"] == 0,
+        "intersector_moves": solver["intersector_moves"] <= 18,
+        "total_wait_at_strict_continuity_lower_bound": (
+            solver["total_wait_minutes"] == feasibility["minimum_total_wait_minutes"]
+        ),
+        "mean_path_span_at_strict_continuity_lower_bound": (
+            solver["mean_path_span_minutes"] == feasibility["minimum_mean_path_span_minutes"]
+        ),
+        "start_time_compliance_percent": solver["start_time_compliance_percent"] == 100.0,
+    }
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     payload = {
         "case_id": scenario["case_id"],
-        "solver_version": "1.2.0",
+        "solver_version": "1.3.0",
         "solver_status": diagnostics.get("status"),
         "engine": diagnostics.get("engine"),
         "baseline": baseline,
@@ -73,6 +90,19 @@ def main(argv=None) -> int:
             "baseline_overload_minutes": sum(row["overload_minutes"] for row in baseline_occupation),
             "solver_overload_minutes": sum(row["overload_minutes"] for row in solver_occupation),
         },
+        "sector_continuity_objective": diagnostics.get("sector_continuity", {}),
+        "strict_continuity_feasibility": {
+            **feasibility,
+            "requested_total_wait_threshold_is_feasible": (
+                feasibility["requested_total_wait_threshold_minutes"]
+                >= feasibility["minimum_total_wait_minutes"]
+            ),
+            "requested_mean_path_span_threshold_is_feasible": (
+                feasibility["requested_mean_path_span_threshold_minutes"]
+                >= feasibility["minimum_mean_path_span_minutes"]
+            ),
+        },
+        "acceptance": acceptance,
         "safety": scenario["safety"],
     }
     (args.output_dir / "comparison.json").write_text(
@@ -90,9 +120,9 @@ def main(argv=None) -> int:
         "",
         f"- Moteur: `{payload['engine']}`",
         f"- Statut: `{payload['solver_status']}`",
-        f"- Version exécutée: `{payload['solver_version']}` (aucune nouvelle règle solveur)",
+        f"- Version exécutée: `{payload['solver_version']}` (objectifs souples de continuité sectorielle)",
         "",
-        "| Indicateur | Baseline Nymphéa | V1.2.0 | Écart |",
+        "| Indicateur | Baseline Nymphéa | V1.3.0 | Écart |",
         "|---|---:|---:|---:|",
     ]
     keys = [
@@ -123,6 +153,9 @@ def main(argv=None) -> int:
         return 4
     if scenario["safety"]["write_to_nymphea"] is not False:
         return 5
+    if not all(acceptance.values()):
+        print(json.dumps({"sector_continuity_acceptance": acceptance}, ensure_ascii=False, indent=2))
+        return 6
     return 0
 
 

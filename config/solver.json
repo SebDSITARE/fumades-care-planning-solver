@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "planning_day_start": "07:30",
   "planning_day_end": "13:15",
   "time_step_minutes": 5,
@@ -21,9 +21,12 @@
     "terebenthine_not_last": 4,
     "couple_start_gap": 60,
     "couple_end_gap": 60,
-    "couple_collective_sync": 120,
+    "couple_collective_sync": 500,
     "couple_preferred_sync": 25,
-    "pool_pair_gap": 3
+    "pool_pair_gap": 3,
+    "primary_sector_start_mismatch": 1000,
+    "intersector_move": 100,
+    "sector_return": 500
   },
   "rule_switches": {
     "enforce_resource_capacity": true,
@@ -39,6 +42,9 @@
     "CPL-ACC-002": 5
   },
   "couple_end_gap_limits_minutes": {
+    "CPL-ACC-002": 5
+  },
+  "couple_collective_gap_limits_minutes": {
     "CPL-ACC-002": 5
   }
 }

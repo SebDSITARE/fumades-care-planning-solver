@@ -72,6 +72,17 @@
     "target_sector_return_pattern": ["RH", "DER", "RH"],
     "end_of_cure_day_count": 6
   },
+  "strict_continuity_feasibility": {
+    "description": "Borne exacte lorsque chaque jour commence a 07:45 en RH, regroupe les soins par secteur, interdit tout retour sectoriel et limite le parcours a un mouvement RH vers DER.",
+    "saturated_vap_days": 6,
+    "normal_days": 12,
+    "minimum_wait_per_saturated_day_minutes": 70,
+    "minimum_wait_per_normal_day_minutes": 15,
+    "minimum_total_wait_minutes": 600,
+    "minimum_mean_path_span_minutes": 73.33,
+    "requested_total_wait_threshold_minutes": 330,
+    "requested_mean_path_span_threshold_minutes": 60
+  },
   "safety": {
     "pseudonymized": true,
     "write_to_nymphea": false,

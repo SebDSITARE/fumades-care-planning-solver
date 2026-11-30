@@ -37,6 +37,8 @@ def write_daily_indicators(path: Path, rows: list[dict]):
         "service_date", "stay_id", "client_ref", "couple_id", "wave_id", "first_start",
         "last_end", "path_span_minutes", "care_minutes", "waiting_minutes",
         "preferred_day_start", "preferred_start_gap_minutes",
+        "primary_sector", "first_sector", "starts_in_primary_sector",
+        "intersector_moves", "sector_returns",
     ]
     _write_csv(path, rows, fields)
 

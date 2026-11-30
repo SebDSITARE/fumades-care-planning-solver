@@ -1,4 +1,4 @@
-# Solveur de planification des soins des Thermes des Fumades - V1.1
+# Solveur de planification des soins des Thermes des Fumades - V1.3.0
 
 Prototype de faisabilite global RH, DER, VR et doubles orientations, construit a partir du referentiel qualite valide le 18/11/2026 et de ses 25 annotations de Thierry.
 
@@ -94,3 +94,15 @@ PYTHONPATH=src python -m fumades_solver.cli solve \
 ## V1.2.0 — cas de recette couple n°2
 
 La V1.2.0 ajoute un cas couple intégralement pseudonymisé, des objectifs souples de synchronisation et l'export `couple_indicators.csv`. Elle ne contient aucun connecteur d'écriture Nymphéa. Voir `docs/ACCEPTANCE_COUPLE_002.md`.
+
+## V1.3.0 — continuité sectorielle
+
+La V1.3.0 ajoute trois objectifs CP-SAT souples et configurables : démarrage dans le secteur principal du séjour/de la vague, changement de secteur et retour dans un secteur quitté. Les poids sont dans `config/solver.json` et peuvent être mis à zéro. Aucune nouvelle contrainte métier dure générale n'est introduite.
+
+La recette RH + DER n°3 vérifie la couverture 72/72, l'heure 07h45, la capacité, les retours sectoriels, les déplacements, l'attente et la durée du parcours :
+
+```bash
+python tools/verify_rh_der_reference_003.py --skip-install --clean-output
+```
+
+Voir `docs/CHANGELOG_V1_3_0.md` et `docs/ACCEPTANCE_RH_DER_003.md`.
