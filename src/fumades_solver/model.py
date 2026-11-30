@@ -59,11 +59,34 @@ def _configured_couple_end_gap_limit(cfg: dict, couple_id: str) -> int | None:
 # --- end opt-in per-couple end-gap policy ---
 
 
+# --- opt-in per-couple collective-gap policy ---
+def _configured_couple_collective_gap_limit(cfg: dict, couple_id: str) -> int | None:
+    """Return an explicitly configured hard collective-care gap for one couple.
+
+    Missing entries preserve the general soft-objective behaviour. Only a
+    couple explicitly named in config receives a hard collective-care limit.
+    """
+    limits = cfg.get("couple_collective_gap_limits_minutes", {})
+    if limits is None:
+        return None
+    if not isinstance(limits, dict):
+        raise ValueError("couple_collective_gap_limits_minutes must be an object")
+    raw_limit = limits.get(couple_id)
+    if raw_limit in (None, ""):
+        return None
+    limit = int(raw_limit)
+    if limit < 0:
+        raise ValueError(f"negative couple collective-gap limit for {couple_id}: {limit}")
+    return limit
+# --- end opt-in per-couple collective-gap policy ---
+
+
 def solve_cp_sat(problem: dict) -> tuple[list[dict], dict]:
     """Solve the complete planning problem with CP-SAT.
 
-    V1.2 adds explicit couple objectives while keeping every business rule soft
-    unless it is a safety, prescription, resource, time-window or lock rule.
+    V1.3 adds configurable sector-continuity objectives while keeping every
+    business rule soft unless it is a safety, prescription, resource,
+    time-window or lock rule.
     """
     try:
         from ortools.sat.python import cp_model
@@ -99,6 +122,8 @@ def solve_cp_sat(problem: dict) -> tuple[list[dict], dict]:
     workforce_intervals = defaultdict(list)
     objective = []
     objective_terms: dict[str, list] = defaultdict(list)
+    continuity_literals: dict[str, list] = defaultdict(list)
+    continuity_day_counts = {"modeled_multisector": 0, "skipped_single_sector": 0}
 
     def add_objective(name: str, coefficient: int, expression) -> None:
         if coefficient:
@@ -187,15 +212,125 @@ def solve_cp_sat(problem: dict) -> tuple[list[dict], dict]:
     daily_bounds: dict[tuple[str, str], tuple] = {}
     for (service_date, stay_id), items in patient_intervals.items():
         model.AddNoOverlap([x[3] for x in items])
-        if cfg.get("rule_switches", {}).get("enforce_intersector_transitions", True):
+        continuity_weights = {
+            "primary_sector_start_mismatch": _weight(cfg, "primary_sector_start_mismatch", 0),
+            "intersector_move": _weight(cfg, "intersector_move", 0),
+            "sector_return": _weight(cfg, "sector_return", 0),
+        }
+        day_sectors = {item[0]["sector"] for item in items}
+        continuity_requested = any(continuity_weights.values())
+        # A single-sector day has no sector-continuity decision to optimize.
+        # Skipping the redundant Hamiltonian circuit preserves the exact V1.2
+        # search model for the couple case and removes pure symmetry.
+        continuity_enabled = continuity_requested and len(day_sectors) > 1
+        if continuity_requested:
+            key = "modeled_multisector" if continuity_enabled else "skipped_single_sector"
+            continuity_day_counts[key] += 1
+        enforce_transitions = cfg.get("rule_switches", {}).get("enforce_intersector_transitions", True)
+        before: dict[tuple[str, str], object] = {}
+        if enforce_transitions or continuity_enabled:
             for left, right in combinations(items, 2):
                 req_a, start_a, end_a, _ = left
                 req_b, start_b, end_b, _ = right
-                gap_ab = transitions.get((req_a["sector"], req_b["sector"]), 0)
-                gap_ba = transitions.get((req_b["sector"], req_a["sector"]), 0)
+                gap_ab = transitions.get((req_a["sector"], req_b["sector"]), 0) if enforce_transitions else 0
+                gap_ba = transitions.get((req_b["sector"], req_a["sector"]), 0) if enforce_transitions else 0
                 order = model.NewBoolVar(f"order_{req_a['request_id']}_{req_b['request_id']}")
                 model.Add(start_b >= end_a + gap_ab).OnlyEnforceIf(order)
                 model.Add(start_a >= end_b + gap_ba).OnlyEnforceIf(order.Not())
+                before[(req_a["request_id"], req_b["request_id"])] = order
+                before[(req_b["request_id"], req_a["request_id"])] = order.Not()
+
+        # A Hamiltonian path through the day's already mandatory patient tasks
+        # identifies the actual consecutive sectors.  It does not add a new
+        # business restriction: AddNoOverlap already imposes a chronological
+        # order, and every such order has exactly one corresponding path.
+        if continuity_enabled:
+            indexed = list(enumerate(items, start=1))
+            arcs = []
+            first_by_node = {}
+            next_by_nodes = {}
+            for node, (req, _, _, _) in indexed:
+                first = model.NewBoolVar(f"sector_first_{req['request_id']}")
+                last = model.NewBoolVar(f"sector_last_{req['request_id']}")
+                first_by_node[node] = first
+                arcs.extend([(0, node, first), (node, 0, last)])
+            for left_node, (left_req, _, left_end, _) in indexed:
+                for right_node, (right_req, right_start, _, _) in indexed:
+                    if left_node == right_node:
+                        continue
+                    consecutive = model.NewBoolVar(
+                        f"sector_next_{left_req['request_id']}_{right_req['request_id']}"
+                    )
+                    model.Add(right_start >= left_end).OnlyEnforceIf(consecutive)
+                    model.AddImplication(
+                        consecutive,
+                        before[(left_req["request_id"], right_req["request_id"])],
+                    )
+                    arcs.append((left_node, right_node, consecutive))
+                    next_by_nodes[(left_node, right_node)] = consecutive
+            model.AddCircuit(arcs)
+
+            # These implications are logically redundant but make the path's
+            # first position visible to CP-SAT propagation immediately.
+            for node, (req, _, _, _) in indexed:
+                for other_node, (other_req, _, _, _) in indexed:
+                    if node == other_node:
+                        continue
+                    model.AddImplication(
+                        first_by_node[node],
+                        before[(req["request_id"], other_req["request_id"])],
+                    )
+
+            primary_sector = stays[stay_id].get("primary_orientation", "")
+            for node, (req, _, _, _) in indexed:
+                if primary_sector and req["sector"] != primary_sector:
+                    literal = first_by_node[node]
+                    continuity_literals["primary_sector_start_mismatch"].append(literal)
+                    add_objective(
+                        "primary_sector_start_mismatch",
+                        continuity_weights["primary_sector_start_mismatch"],
+                        literal,
+                    )
+
+            prior_same_sector = {}
+            for node, (req, _, _, _) in indexed:
+                prior_literals = [
+                    before[(other_req["request_id"], req["request_id"])]
+                    for other_node, (other_req, _, _, _) in indexed
+                    if other_node != node and other_req["sector"] == req["sector"]
+                ]
+                if not prior_literals:
+                    continue
+                has_prior = model.NewBoolVar(f"sector_seen_before_{req['request_id']}")
+                model.AddBoolOr(prior_literals).OnlyEnforceIf(has_prior)
+                for literal in prior_literals:
+                    model.AddImplication(literal, has_prior)
+                prior_same_sector[node] = has_prior
+
+            for (left_node, right_node), literal in next_by_nodes.items():
+                left_req = indexed[left_node - 1][1][0]
+                right_req = indexed[right_node - 1][1][0]
+                if left_req["sector"] == right_req["sector"]:
+                    continue
+                continuity_literals["intersector_move"].append(literal)
+                add_objective(
+                    "intersector_move",
+                    continuity_weights["intersector_move"],
+                    literal,
+                )
+                if right_node not in prior_same_sector:
+                    continue
+                returned = model.NewBoolVar(
+                    f"sector_return_{left_req['request_id']}_{right_req['request_id']}"
+                )
+                model.AddBoolAnd([literal, prior_same_sector[right_node]]).OnlyEnforceIf(returned)
+                model.AddBoolOr([literal.Not(), prior_same_sector[right_node].Not()]).OnlyEnforceIf(returned.Not())
+                continuity_literals["sector_return"].append(returned)
+                add_objective(
+                    "sector_return",
+                    continuity_weights["sector_return"],
+                    returned,
+                )
 
         if cfg.get("rule_switches", {}).get("enforce_vr_irrigation_first", True):
             irrigation = [x for x in items if _truthy(cares[x[0]["care_code"]].get("vr_entry_first"))]
@@ -298,6 +433,18 @@ def solve_cp_sat(problem: dict) -> tuple[list[dict], dict]:
         model.AddAbsEquality(gap, left["start"] - right["start"])
         priorities = {left["request"].get("couple_sync_priority", "PREFERRED"), right["request"].get("couple_sync_priority", "PREFERRED")}
         if "COLLECTIVE" in priorities:
+            couple_ids = {
+                stays[task["request"]["stay_id"]].get("couple_id", "")
+                for task in group_tasks
+            }
+            if len(couple_ids) == 1:
+                couple_id = next(iter(couple_ids))
+                configured_collective_gap_limit = _configured_couple_collective_gap_limit(
+                    cfg,
+                    couple_id,
+                )
+                if configured_collective_gap_limit is not None:
+                    model.Add(gap <= configured_collective_gap_limit)
             coefficient = _weight(cfg, "couple_collective_sync", 120)
             name = "couple_collective_sync"
         else:
@@ -339,6 +486,26 @@ def solve_cp_sat(problem: dict) -> tuple[list[dict], dict]:
         core = solver.SufficientAssumptionsForInfeasibility() if status == cp_model.INFEASIBLE else []
         diagnostics["unsat_core"] = [assumptions.get(abs(x), str(x)) for x in core]
         return [], diagnostics
+
+    continuity_weights = {
+        "primary_sector_start_mismatch": _weight(cfg, "primary_sector_start_mismatch", 0),
+        "intersector_move": _weight(cfg, "intersector_move", 0),
+        "sector_return": _weight(cfg, "sector_return", 0),
+    }
+    selected_continuity = {
+        name: sum(solver.Value(literal) for literal in continuity_literals.get(name, []))
+        for name in continuity_weights
+    }
+    diagnostics["sector_continuity"] = {
+        "enabled": any(continuity_weights.values()),
+        "weights": continuity_weights,
+        "day_counts": continuity_day_counts,
+        "selected": selected_continuity,
+        "objective_cost": sum(
+            continuity_weights[name] * selected_continuity[name]
+            for name in continuity_weights
+        ),
+    }
 
     rows = []
     for req in problem["requests"]:

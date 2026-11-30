@@ -2,7 +2,7 @@
 """Generate acceptance case no. 3 from a configurable, pseudonymized pattern.
 
 The generator does not reproduce any source identity or write to Nymphea. It
-creates (1) the complete prescription/load problem for the unchanged V1.2.0
+creates (1) the complete prescription/load problem used for the V1.2.0 baseline
 solver and (2) an inert reference CSV reproducing the observed planning defects.
 """
 from __future__ import annotations

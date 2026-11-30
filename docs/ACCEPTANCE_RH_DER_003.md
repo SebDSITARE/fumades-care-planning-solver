@@ -211,3 +211,26 @@ git push -u origin feature/acceptance-003-rh-der
 ```
 
 Ne jamais ajouter `outputs/` au commit et ne pas créer de tag avant revue de la recette.
+
+
+## Extension V1.3.0 — continuité sectorielle
+
+La baseline Nymphéa et les données de prescription restent inchangées. La V1.3.0 utilise cette recette comme garde-fou de non-régression et active trois objectifs souples configurés dans `objective_weights` :
+
+```json
+{
+  "primary_sector_start_mismatch": 1000,
+  "intersector_move": 100,
+  "sector_return": 500
+}
+```
+
+Le comparateur vérifie désormais automatiquement 72/72 soins, 0 ajout manuel, 100 % de couverture, de respect du jour et de 07h45, 18/18 démarrages RH, 0 retour RH→DER→RH, au plus 18 déplacements, au plus 330 minutes d'attente, une durée moyenne au plus égale à 60 minutes et aucune surcharge physique.
+
+Commande unique :
+
+```bash
+python tools/verify_rh_der_reference_003.py --skip-install --clean-output
+```
+
+Les métriques V1.3.0 sont exportées dans `outputs/rh_der_reference_003_validation/comparison/` et le diagnostic de l'objectif dans `solve_v1_3_0_cp_sat/diagnostics.json`.

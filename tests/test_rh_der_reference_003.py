@@ -58,10 +58,10 @@ def test_generator_is_repeatable_and_case_is_fully_pseudonymized():
     assert "@" not in serialized
 
 
-def test_case_validates_on_unchanged_v1_2_0_and_write_is_disabled():
+def test_case_validates_on_v1_3_0_and_write_is_disabled():
     p = problem()
     assert not errors(validate_problem(p))
-    assert p["config"]["version"] == "1.2.0"
+    assert p["config"]["version"] == "1.3.0"
     assert p["config"]["write_to_nymphea"] is False
     assert p["config"]["planning_requires_human_validation"] is True
     assert p["config"]["time_step_minutes"] == 5
@@ -96,6 +96,24 @@ def test_baseline_capacity_load_is_explicit_and_never_overbooks_a_post():
     assert any(resource_id == "VAP" for _, resource_id in relevant)
 
 
+def test_strict_continuity_wait_and_span_lower_bounds_are_explicit():
+    scenario = json.loads((DATA / "scenario.json").read_text(encoding="utf-8"))
+    bound = scenario["strict_continuity_feasibility"]
+    assert bound["minimum_total_wait_minutes"] == (
+        bound["saturated_vap_days"] * bound["minimum_wait_per_saturated_day_minutes"]
+        + bound["normal_days"] * bound["minimum_wait_per_normal_day_minutes"]
+    ) == 600
+    assert bound["minimum_total_wait_minutes"] > bound["requested_total_wait_threshold_minutes"]
+    assert bound["minimum_mean_path_span_minutes"] > bound["requested_mean_path_span_threshold_minutes"]
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "analyze_rh_der_strict_continuity_bound.py")],
+        check=True, text=True, capture_output=True,
+    )
+    computed = json.loads(completed.stdout)
+    assert computed["minimum_total_wait_minutes"] == bound["minimum_total_wait_minutes"]
+    assert computed["minimum_mean_path_span_minutes"] == bound["minimum_mean_path_span_minutes"]
+
+
 def test_fallback_verifies_contract_without_adding_a_solver_rule():
     p = problem()
     rows, diagnostics = solve_fallback(p)
@@ -110,7 +128,7 @@ def test_fallback_verifies_contract_without_adding_a_solver_rule():
     assert sum(row["overload_minutes"] for row in occupation) == 0
 
 
-def test_cp_sat_v1_2_0_baseline_is_measured_without_preventive_rule():
+def test_cp_sat_v1_3_0_preserves_coverage_and_improves_sector_continuity():
     pytest.importorskip("ortools.sat.python.cp_model")
     p = problem()
     rows, diagnostics = solve_cp_sat(p)
@@ -122,9 +140,25 @@ def test_cp_sat_v1_2_0_baseline_is_measured_without_preventive_rule():
     assert result["manual_additions_needed"] == 0
     assert result["prescription_coverage_percent"] == 100.0
     assert result["prescription_exact_day_percent"] == 100.0
+    assert result["start_time_compliance_percent"] == 100.0
+    assert result["days_starting_in_expected_sector"] == 18
+    assert result["start_sector_compliance_percent"] == 100.0
+    assert result["avoidable_rh_der_rh_returns"] == 0
+    assert result["avoidable_sector_returns"] == 0
+    assert result["intersector_moves"] <= 18
+    feasibility = json.loads((DATA / "scenario.json").read_text(encoding="utf-8"))[
+        "strict_continuity_feasibility"
+    ]
+    # With the six VAP locks ending at 09:00, 07:45 RH start + zero return
+    # mathematically implies 600 minutes of waiting and a 73.33-minute mean
+    # span. The previous 330/60 assertions combined incompatible profiles.
+    assert result["total_wait_minutes"] == feasibility["minimum_total_wait_minutes"]
+    assert result["mean_path_span_minutes"] == feasibility["minimum_mean_path_span_minutes"]
     occupation = compute_resource_occupation(rows, p["resources"])
     assert sum(row["overload_minutes"] for row in occupation) == 0
-    # Sector returns, RH-wave sector compliance, waiting and path duration are
-    # deliberately measured, not asserted: V1.2.0 has no preventive rule for them.
-    assert isinstance(result["avoidable_sector_returns"], int)
-    assert isinstance(result["start_sector_compliance_percent"], float)
+    assert diagnostics["sector_continuity"]["enabled"] is True
+    assert diagnostics["sector_continuity"]["weights"] == {
+        "primary_sector_start_mismatch": 1000,
+        "intersector_move": 100,
+        "sector_return": 500,
+    }

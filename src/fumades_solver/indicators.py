@@ -14,9 +14,21 @@ def compute_daily_indicators(rows: list[dict], stays: list[dict]) -> list[dict]:
             grouped[(row["service_date"], row["stay_id"])].append(row)
     result = []
     for (service_date, stay_id), items in sorted(grouped.items()):
-        first = min(minutes(row["start"]) for row in items)
-        last = max(minutes(row["end"]) for row in items)
-        care_minutes = sum(minutes(row["end"]) - minutes(row["start"]) for row in items)
+        ordered = sorted(items, key=lambda row: (minutes(row["start"]), minutes(row["end"]), row.get("request_id", "")))
+        first = min(minutes(row["start"]) for row in ordered)
+        last = max(minutes(row["end"]) for row in ordered)
+        care_minutes = sum(minutes(row["end"]) - minutes(row["start"]) for row in ordered)
+        sectors = []
+        for row in ordered:
+            if row.get("sector") and (not sectors or sectors[-1] != row["sector"]):
+                sectors.append(row["sector"])
+        seen_sectors = set()
+        sector_returns = 0
+        for sector in sectors:
+            if sector in seen_sectors:
+                sector_returns += 1
+            seen_sectors.add(sector)
+        primary_sector = stay_map[stay_id].get("primary_orientation", "")
         preferred = stay_map[stay_id].get("preferred_day_start") or stay_map[stay_id].get("preferred_start")
         result.append({
             "service_date": service_date,
@@ -24,13 +36,18 @@ def compute_daily_indicators(rows: list[dict], stays: list[dict]) -> list[dict]:
             "client_ref": stay_map[stay_id]["client_ref"],
             "couple_id": stay_map[stay_id].get("couple_id", ""),
             "wave_id": stay_map[stay_id].get("wave_id", ""),
-            "first_start": min(row["start"] for row in items),
-            "last_end": max(row["end"] for row in items),
+            "first_start": min(row["start"] for row in ordered),
+            "last_end": max(row["end"] for row in ordered),
             "path_span_minutes": last - first,
             "care_minutes": care_minutes,
             "waiting_minutes": last - first - care_minutes,
             "preferred_day_start": preferred or "",
             "preferred_start_gap_minutes": abs(first - minutes(preferred)) if preferred else "",
+            "primary_sector": primary_sector,
+            "first_sector": sectors[0] if sectors else "",
+            "starts_in_primary_sector": bool(sectors and sectors[0] == primary_sector),
+            "intersector_moves": max(0, len(sectors) - 1),
+            "sector_returns": sector_returns,
         })
     return result
 
